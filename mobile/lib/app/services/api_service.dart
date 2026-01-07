@@ -61,6 +61,47 @@ class ApiService {
     }
   }
 
+  Future<Map<String, dynamic>> patch(
+    String path, {
+    Map<String, dynamic>? body,
+  }) async {
+    final uri = _buildUri(path);
+    try {
+      final bodyJson = jsonEncode(body ?? {});
+      if (kDebugMode) {
+        developer.log('PATCH $uri', name: 'ApiService');
+        developer.log('Body: $bodyJson', name: 'ApiService');
+      }
+      final response = await _client
+          .patch(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: bodyJson,
+          )
+          .timeout(ApiConfig.defaultTimeout);
+      return _handleResponse(response, uri);
+    } catch (e, stackTrace) {
+      _logError('PATCH', uri, e, stackTrace, body: body);
+      rethrow;
+    }
+  }
+
+  Future<void> delete(String path) async {
+    final uri = _buildUri(path);
+    try {
+      if (kDebugMode) {
+        developer.log('DELETE $uri', name: 'ApiService');
+      }
+      final response = await _client
+          .delete(uri)
+          .timeout(ApiConfig.defaultTimeout);
+      _handleResponse(response, uri);
+    } catch (e, stackTrace) {
+      _logError('DELETE', uri, e, stackTrace);
+      rethrow;
+    }
+  }
+
   void _logError(String method, Uri uri, Object error, StackTrace stackTrace, {Map<String, dynamic>? body}) {
     if (kDebugMode) {
       developer.log(

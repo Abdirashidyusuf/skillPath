@@ -8,6 +8,7 @@ const userResourceStatusRoutes = require('./routes/userResourceStatusRoutes');
 const userSkillEnrollmentRoutes = require('./routes/userSkillEnrollmentRoutes');
 const activityLogRoutes = require('./routes/activityLogRoutes');
 const menuRoutes = require('./routes/menuRoutes');
+const dashboardRoutes = require('./routes/dashboardRoutes');
 
 // Create a new Express application
 const app = express();
@@ -41,6 +42,9 @@ app.use('/api/activity-logs', activityLogRoutes);
 
 // Mount menu-related routes under /api/menus
 app.use('/api/menus', menuRoutes);
+
+// Mount dashboard-related routes under /api/dashboard
+app.use('/api/dashboard', dashboardRoutes);
 
 // A simple health check / welcome route
 app.get('/', (req, res) => {

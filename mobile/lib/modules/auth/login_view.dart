@@ -64,7 +64,13 @@ class _AuthViewState extends State<AuthView> {
       if (!mounted) return;
 
       if (success) {
-        Navigator.of(context).pushReplacementNamed(AppRoutes.home);
+        // Check if user is admin and redirect to dashboard
+        final user = _controller.currentUser;
+        if (user?.role == 'admin') {
+          Navigator.of(context).pushReplacementNamed(AppRoutes.adminDashboard);
+        } else {
+          Navigator.of(context).pushReplacementNamed(AppRoutes.home);
+        }
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

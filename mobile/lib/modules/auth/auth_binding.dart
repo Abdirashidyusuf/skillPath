@@ -5,9 +5,16 @@ import 'auth_controller.dart';
 class AuthBinding {
   AuthBinding._();
 
-  /// Creates and returns an AuthController instance
+  // Singleton instance to persist user across screens
+  static AuthController? _instance;
+
+  /// Creates and returns a singleton AuthController instance
   static AuthController createController() {
-    return AuthController();
+    _instance ??= AuthController();
+    return _instance!;
   }
+
+  /// Get the current singleton instance
+  static AuthController? get instance => _instance;
 }
 

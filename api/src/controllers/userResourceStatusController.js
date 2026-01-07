@@ -1,5 +1,8 @@
 const crudOperations = require('../utils/crudOperations');
 const UserResourceStatus = require('../models/userResourceStatusSchema');
+const UserSkillEnrollment = require('../models/userSkillEnrollmentSchema');
+const Resource = require('../models/resourceSchema');
+const Module = require('../models/moduleSchema');
 
 // Controller: create a new user resource status
 const createUserResourceStatus = async (req, res, next) => {
@@ -116,10 +119,154 @@ const deleteUserResourceStatus = async (req, res, next) => {
   }
 };
 
+// Controller: mark resource as done and update skill path progress
+const markResourceDone = async (req, res, next) => {
+  try {
+    const { userId, resourceId } = req.body;
+
+    if (!userId || !resourceId) {
+      const error = new Error('userId and resourceId are required');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    // Find or create user resource status
+    let userResourceStatus = await UserResourceStatus.findOne({
+      userId,
+      resourceId
+    });
+
+    if (userResourceStatus) {
+      // Update existing status to completed
+      userResourceStatus.status = 'completed';
+      userResourceStatus.completedAt = new Date();
+      userResourceStatus.lastUpdated = new Date();
+      await userResourceStatus.save();
+    } else {
+      // Create new status as completed
+      userResourceStatus = await UserResourceStatus.create({
+        userId,
+        resourceId,
+        status: 'completed',
+        completedAt: new Date(),
+        lastUpdated: new Date()
+      });
+    }
+
+    // Get the resource to find its module and skill path
+    const resource = await Resource.findById(resourceId).populate('moduleId');
+    if (!resource || !resource.moduleId) {
+      const error = new Error('Resource or module not found');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    const module = resource.moduleId;
+    const skillPathId = module.skillPathId;
+
+    // Get all resources for this skill path
+    // Handle both ObjectId and string skillPathId
+    const mongoose = require('mongoose');
+    let moduleQuery = {};
+    if (mongoose.Types.ObjectId.isValid(skillPathId)) {
+      const objectId = new mongoose.Types.ObjectId(skillPathId);
+      moduleQuery = {
+        $or: [
+          { skillPathId: objectId },
+          { $expr: { $eq: [{ $toString: "$skillPathId" }, skillPathId.toString()] } }
+        ]
+      };
+    } else {
+      moduleQuery = { skillPathId: skillPathId };
+    }
+    
+    const allModules = await Module.find(moduleQuery).lean();
+    const moduleIds = allModules.map(m => m._id);
+    const allResources = await Resource.find({ moduleId: { $in: moduleIds } }).lean();
+
+    // Get all completed resources for this user in this skill path
+    const completedStatuses = await UserResourceStatus.find({
+      userId,
+      resourceId: { $in: allResources.map(r => r._id) },
+      status: 'completed'
+    }).lean();
+
+    const completedResourceIds = new Set(
+      completedStatuses.map(s => s.resourceId.toString())
+    );
+
+    // Calculate progress percentage
+    const totalResources = allResources.length;
+    const completedResources = completedResourceIds.size;
+    const progressPercent = totalResources > 0
+      ? Math.round((completedResources / totalResources) * 100)
+      : 0;
+
+    // Update or create user skill enrollment
+    // Handle both ObjectId and string skillPathId
+    let enrollmentQuery = {};
+    if (mongoose.Types.ObjectId.isValid(skillPathId)) {
+      const objectId = new mongoose.Types.ObjectId(skillPathId);
+      enrollmentQuery = {
+        userId,
+        $or: [
+          { skillPathId: objectId },
+          { $expr: { $eq: [{ $toString: "$skillPathId" }, skillPathId.toString()] } }
+        ]
+      };
+    } else {
+      enrollmentQuery = { userId, skillPathId: skillPathId };
+    }
+    
+    let enrollment = await UserSkillEnrollment.findOne(enrollmentQuery);
+
+    if (enrollment) {
+      enrollment.progressPercent = progressPercent;
+      enrollment.updatedAt = new Date();
+      
+      // Mark as completed if progress is 100%
+      if (progressPercent === 100 && enrollment.status !== 'completed') {
+        enrollment.status = 'completed';
+        enrollment.completedAt = new Date();
+      }
+      
+      await enrollment.save();
+    } else {
+      // Create new enrollment
+      // Convert skillPathId to ObjectId if it's a string
+      const enrollmentSkillPathId = mongoose.Types.ObjectId.isValid(skillPathId)
+        ? new mongoose.Types.ObjectId(skillPathId)
+        : skillPathId;
+      
+      enrollment = await UserSkillEnrollment.create({
+        userId,
+        skillPathId: enrollmentSkillPathId,
+        status: progressPercent === 100 ? 'completed' : 'active',
+        progressPercent,
+        startedAt: new Date(),
+        completedAt: progressPercent === 100 ? new Date() : null
+      });
+    }
+
+    res.json({
+      data: {
+        userResourceStatus,
+        enrollment: {
+          progressPercent: enrollment.progressPercent,
+          status: enrollment.status
+        }
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   createUserResourceStatus,
   fetchUserResourceStatuses,
   fetchUserResourceStatus,
   updateUserResourceStatus,
-  deleteUserResourceStatus
+  deleteUserResourceStatus,
+  markResourceDone
 };

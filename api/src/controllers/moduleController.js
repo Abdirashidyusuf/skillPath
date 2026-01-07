@@ -14,20 +14,71 @@ const createModule = async (req, res, next) => {
 // Controller: list modules
 const fetchModules = async (req, res, next) => {
   try {
-    const filter = {};
-    if (req.query.skillPathId) filter.skillPathId = req.query.skillPathId;
+    const mongoose = require('mongoose');
+    let filter = {};
+    
+    if (req.query.skillPathId) {
+      const skillPathId = req.query.skillPathId;
+      console.log(`🔍 Fetching modules for skillPathId: ${skillPathId}`);
+      
+      // Handle both ObjectId and string skillPathId in database
+      // Mongoose tries to cast to ObjectId, but DB has strings
+      // Use $expr to compare as strings, bypassing Mongoose casting
+      if (mongoose.Types.ObjectId.isValid(skillPathId)) {
+        const objectId = new mongoose.Types.ObjectId(skillPathId);
+        
+        // Use $expr to convert skillPathId to string for comparison
+        // This bypasses Mongoose's ObjectId type casting
+        filter = {
+          $or: [
+            // Try ObjectId match (for properly stored data)
+            { skillPathId: objectId },
+            // Use $expr to compare as strings (for string-stored data)
+            { $expr: { $eq: [{ $toString: "$skillPathId" }, skillPathId] } }
+          ]
+        };
+        
+        console.log(`🔍 Query filter: { $or: [ { skillPathId: ObjectId("${skillPathId}") }, { $expr: { $eq: [{ $toString: "$skillPathId" }, "${skillPathId}"] } } ] }`);
+      } else {
+        // For non-ObjectId strings, use $expr
+        filter = {
+          $expr: { $eq: [{ $toString: "$skillPathId" }, skillPathId] }
+        };
+        console.log(`🔍 Query filter: { $expr: { $eq: [{ $toString: "$skillPathId" }, "${skillPathId}"] } }`);
+      }
+    }
+    
     const skip = parseInt(req.query.skip || '0', 10);
     const limit = parseInt(req.query.limit || '100', 10);
     const sort = { displayOrder: 1 };
     
-    const items = await crudOperations.list(Module, filter, {
-      skip,
-      limit,
-      sort,
-      populate: 'skillPathId'
-    });
+    // Use Model.find directly to ensure $or works correctly
+    let query = Module.find(filter).sort(sort).skip(skip).limit(limit);
+    
+    // Populate skillPathId if it's a reference
+    query = query.populate('skillPathId');
+    
+    const items = await query.exec();
+    
+    console.log(`📦 Found ${items.length} modules`);
+    
+    if (items.length === 0 && req.query.skillPathId) {
+      console.log(`⚠️ Warning: No modules found for skillPathId: ${req.query.skillPathId}`);
+      
+      // Debug: Check what's actually in the database
+      const allModules = await Module.find({}).limit(5).lean();
+      console.log(`💡 Sample modules in database:`);
+      allModules.forEach(m => {
+        console.log(`   - ${m.title}: skillPathId = ${m.skillPathId} (type: ${typeof m.skillPathId})`);
+      });
+      
+      console.log(`💡 Try converting string skillPathId to ObjectId in database`);
+    }
+    
     res.json({ data: items });
   } catch (error) {
+    console.error('❌ Error fetching modules:', error);
+    console.error('❌ Error stack:', error.stack);
     next(error);
   }
 };

@@ -23,5 +23,9 @@ router.patch('/:id', userResourceStatusController.updateUserResourceStatus);
 // Delete a user resource status
 router.delete('/:id', userResourceStatusController.deleteUserResourceStatus);
 
+// POST /api/user-resource-statuses/mark-done
+// Mark a resource as done and automatically update skill path progress
+router.post('/mark-done', userResourceStatusController.markResourceDone);
+
 // Export the router so it can be mounted in app.js
 module.exports = router;

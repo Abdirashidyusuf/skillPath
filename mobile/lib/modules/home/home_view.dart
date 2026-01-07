@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/routes/app_routes.dart';
 import '../../app/services/api_service.dart';
+import '../auth/auth_binding.dart';
 import '../skill_paths/datasources/skill_path_remote_data_source.dart';
 import '../skill_paths/models/skill_path.dart';
 
@@ -16,19 +17,19 @@ class HomeView extends StatefulWidget {
 class _HomeViewState extends State<HomeView> {
   late final SkillPathRemoteDataSource _skillPathDataSource;
   Future<List<SkillPath>>? _skillPathsFuture;
-  int _currentIndex = 0; // For bottom navigation
 
-  // Mock data for Continue Learning - in real app, fetch from enrollments API
-  final Map<String, dynamic> _continueLearningCourse = {
-    'title': 'UX Design Fundamentals',
-    'module': 'Module 4',
-    'timeLeft': '2h 15m left',
-    'progress': 65,
-  };
-
-  // Mock user data - in real app, get from auth state
-  final String _userName = 'Alex';
+  // Mock streak data - in real app, calculate from user activity
   final int _streak = 12;
+
+  String _getUserName() {
+    final user = AuthBinding.instance?.currentUser;
+    if (user?.fullName != null && user!.fullName.isNotEmpty) {
+      // Extract first name from full name
+      final nameParts = user.fullName.split(' ');
+      return nameParts.isNotEmpty ? nameParts[0] : user.fullName;
+    }
+    return 'User'; // Fallback if no user is logged in
+  }
 
   @override
   void initState() {
@@ -66,15 +67,10 @@ class _HomeViewState extends State<HomeView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Continue Learning Section
-                    _buildContinueLearningSection(primaryGreen, darkGray),
-                    
-                    const SizedBox(height: 32),
-                    
                     // Browse Categories Section
                     _buildBrowseCategoriesSection(primaryGreen, darkGray, lightGray),
                     
-                    const SizedBox(height: 100), // Space for bottom nav
+                    const SizedBox(height: 20),
                   ],
                 ),
               ),
@@ -82,7 +78,6 @@ class _HomeViewState extends State<HomeView> {
           ],
         ),
       ),
-      bottomNavigationBar: _buildBottomNavBar(primaryGreen, lightGray),
     );
   }
 
@@ -127,7 +122,7 @@ class _HomeViewState extends State<HomeView> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Hello, $_userName',
+                  'Hello, ${_getUserName()}',
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
@@ -216,138 +211,6 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  Widget _buildContinueLearningSection(Color primaryGreen, Color darkGray) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Continue Learning',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: darkGray,
-                ),
-              ),
-              TextButton(
-                onPressed: () {
-                  // Navigate to My Courses
-                },
-                child: Text(
-                  'My Courses',
-                  style: TextStyle(
-                    color: primaryGreen,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          
-          // Course Card
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: Colors.grey.shade200),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                // Course Icon - Orange to Purple gradient
-                Container(
-                  width: 70,
-                  height: 70,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        Color(0xFFFF6B35), // Orange
-                        Color(0xFF9B59B6), // Purple
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: const Icon(
-                    Icons.design_services,
-                    color: Colors.white,
-                    size: 32,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                
-                // Course Info
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _continueLearningCourse['title'] as String,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: darkGray,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '${_continueLearningCourse['module']} • ${_continueLearningCourse['timeLeft']}',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.grey.shade600,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      
-                      // Progress Bar
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(4),
-                              child: LinearProgressIndicator(
-                                value: _continueLearningCourse['progress'] / 100,
-                                backgroundColor: Colors.grey.shade200,
-                                valueColor: AlwaysStoppedAnimation<Color>(primaryGreen),
-                                minHeight: 8,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Text(
-                            '${_continueLearningCourse['progress']}%',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: primaryGreen,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   Widget _buildBrowseCategoriesSection(
     Color primaryGreen,
@@ -443,11 +306,16 @@ class _HomeViewState extends State<HomeView> {
     return GestureDetector(
       onTap: () {
         // Navigate to skill detail page when category is clicked
+        // Get user ID from auth controller if available
+        final authController = AuthBinding.instance;
+        final userId = authController?.currentUser?.id;
+        
         Navigator.of(context).pushNamed(
           AppRoutes.skillDetail,
           arguments: {
             'skillPathId': category.id,
             'skillPathName': category.name,
+            if (userId != null && userId.isNotEmpty) 'userId': userId,
           },
         );
       },
@@ -657,84 +525,6 @@ class _HomeViewState extends State<HomeView> {
   }
 
 
-  Widget _buildBottomNavBar(Color primaryGreen, Color lightGray) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, -2),
-          ),
-        ],
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              _buildNavItem(Icons.home, 'Home', 0, primaryGreen, lightGray),
-              _buildNavItem(Icons.explore, 'Explore', 1, primaryGreen, lightGray),
-              _buildNavItem(Icons.book, 'My Learning', 2, primaryGreen, lightGray),
-              _buildNavItem(Icons.person, 'Profile', 3, primaryGreen, lightGray),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildNavItem(
-    IconData icon,
-    String label,
-    int index,
-    Color primaryGreen,
-    Color lightGray,
-  ) {
-    final isActive = _currentIndex == index;
-    return GestureDetector(
-      onTap: () {
-        setState(() {
-          _currentIndex = index;
-        });
-        // Handle navigation
-        if (index == 0) {
-          // Already on home
-        } else if (index == 3) {
-          Navigator.of(context).pushReplacementNamed(AppRoutes.profile);
-        }
-      },
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: isActive ? primaryGreen.withOpacity(0.1) : Colors.transparent,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              icon,
-              color: isActive ? primaryGreen : lightGray,
-              size: 24,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
-              color: isActive ? primaryGreen : lightGray,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 

@@ -32,6 +32,15 @@ router.post(
 // Get all users
 router.get('/', userController.fetchUsers);
 
+// GET /api/users/:id/profile-stats
+// Get user profile statistics
+router.get(
+  '/:id/profile-stats',
+  userIdRule,
+  handleValidationErrors,
+  userController.getUserProfileStats
+);
+
 // GET /api/users/:id
 // Get a single user by id
 router.get(

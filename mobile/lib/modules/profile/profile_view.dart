@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../auth/auth_binding.dart';
+import '../auth/auth_controller.dart';
 import '../../app/routes/app_routes.dart';
+import '../../app/services/api_service.dart';
+import 'datasources/profile_remote_data_source.dart';
+import 'models/profile_stats.dart';
 
 /// Profile view page matching the design
 class ProfileView extends StatefulWidget {
@@ -11,14 +16,58 @@ class ProfileView extends StatefulWidget {
 }
 
 class _ProfileViewState extends State<ProfileView> {
-  // Mock user data - in real app, get from auth state or API
-  final String _userName = 'Alex Johnson';
-  final String _userTitle = 'Intermediate Python Developer';
-  final int _level = 15;
-  final int _skillsMastered = 12;
-  final int _activeCourses = 3;
-  final int _weeksStreak = 85;
-  final int _newAchievements = 3;
+  late final AuthController _authController;
+  late final ProfileRemoteDataSource _profileDataSource;
+  
+  String _userName = 'User';
+  String _userTitle = 'Student';
+  Future<ProfileStats>? _profileStatsFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _authController = AuthBinding.instance ?? AuthBinding.createController();
+    final apiService = ApiService();
+    _profileDataSource = ProfileRemoteDataSource(apiService);
+    
+    // Get real user data if available
+    final user = _authController.currentUser;
+    if (user != null) {
+      _userName = user.fullName;
+      _userTitle = user.role == 'admin' ? 'Administrator' : 'Student';
+      // Load profile stats
+      _profileStatsFuture = _profileDataSource.fetchProfileStats(user.id);
+    }
+  }
+
+  void _handleLogout() {
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: const Text('Logout'),
+          content: const Text('Are you sure you want to logout?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop();
+                _authController.logout();
+                Navigator.of(context).pushNamedAndRemoveUntil(
+                  AppRoutes.login,
+                  (route) => false,
+                );
+              },
+              child: const Text('Logout'),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -66,24 +115,68 @@ class _ProfileViewState extends State<ProfileView> {
             
             const SizedBox(height: 32),
             
-            // Overview Section
-            _buildOverviewSection(primaryGreen, darkGray, lightGray),
-            
-            const SizedBox(height: 24),
-            
-            // My Achievements Card
-            _buildAchievementsCard(primaryGreen, darkGray, lightGray),
+            // Overview Section with real data
+            FutureBuilder<ProfileStats>(
+              future: _profileStatsFuture,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(20.0),
+                      child: CircularProgressIndicator(),
+                    ),
+                  );
+                }
+                
+                if (snapshot.hasError) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Text(
+                      'Error loading profile: ${snapshot.error}',
+                      style: TextStyle(color: Colors.red),
+                    ),
+                  );
+                }
+                
+                final stats = snapshot.data;
+                if (stats == null) {
+                  return const SizedBox.shrink();
+                }
+                
+                return Column(
+                  children: [
+                    _buildOverviewSection(
+                      primaryGreen,
+                      darkGray,
+                      lightGray,
+                      stats,
+                    ),
+                    const SizedBox(height: 24),
+                    _buildAchievementsCard(
+                      primaryGreen,
+                      darkGray,
+                      lightGray,
+                      stats,
+                    ),
+                  ],
+                );
+              },
+            ),
             
             const SizedBox(height: 12),
             
             // Learning History Card
             _buildLearningHistoryCard(primaryGreen, darkGray, lightGray),
             
-            const SizedBox(height: 100), // Space for bottom nav
+            const SizedBox(height: 24),
+            
+            // Logout Section
+            _buildLogoutSection(primaryGreen, darkGray, lightGray),
+            
+            const SizedBox(height: 20),
           ],
         ),
       ),
-      bottomNavigationBar: _buildBottomNavBar(primaryGreen, lightGray),
     );
   }
 
@@ -115,26 +208,32 @@ class _ProfileViewState extends State<ProfileView> {
                 ),
               ),
             ),
-            // Level Badge
-            Positioned(
-              bottom: 0,
-              right: 0,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: primaryGreen,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white, width: 3),
-                ),
-                child: Text(
-                  'Lv$_level',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
+            // Level Badge - will be updated with real data
+            FutureBuilder<ProfileStats>(
+              future: _profileStatsFuture,
+              builder: (context, snapshot) {
+                final level = snapshot.data?.level ?? 1;
+                return Positioned(
+                  bottom: 0,
+                  right: 0,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: primaryGreen,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: Colors.white, width: 3),
+                    ),
+                    child: Text(
+                      'Lv$level',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ],
         ),
@@ -182,7 +281,12 @@ class _ProfileViewState extends State<ProfileView> {
     );
   }
 
-  Widget _buildOverviewSection(Color primaryGreen, Color darkGray, Color lightGray) {
+  Widget _buildOverviewSection(
+    Color primaryGreen,
+    Color darkGray,
+    Color lightGray,
+    ProfileStats stats,
+  ) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Column(
@@ -203,7 +307,7 @@ class _ProfileViewState extends State<ProfileView> {
                 child: _buildOverviewCard(
                   icon: Icons.emoji_events,
                   iconColor: primaryGreen,
-                  value: '$_skillsMastered',
+                  value: '${stats.skillsMastered}',
                   label: 'Skills Mastered',
                   primaryGreen: primaryGreen,
                   darkGray: darkGray,
@@ -214,7 +318,7 @@ class _ProfileViewState extends State<ProfileView> {
                 child: _buildOverviewCard(
                   icon: Icons.book,
                   iconColor: const Color(0xFF3B82F6),
-                  value: '$_activeCourses',
+                  value: '${stats.activeCourses}',
                   label: 'Active Courses',
                   primaryGreen: primaryGreen,
                   darkGray: darkGray,
@@ -225,7 +329,7 @@ class _ProfileViewState extends State<ProfileView> {
                 child: _buildOverviewCard(
                   icon: Icons.calendar_today,
                   iconColor: const Color(0xFFFF6B35),
-                  value: '$_weeksStreak',
+                  value: '${stats.weeksStreak}',
                   label: 'Weeks',
                   primaryGreen: primaryGreen,
                   darkGray: darkGray,
@@ -296,7 +400,12 @@ class _ProfileViewState extends State<ProfileView> {
     );
   }
 
-  Widget _buildAchievementsCard(Color primaryGreen, Color darkGray, Color lightGray) {
+  Widget _buildAchievementsCard(
+    Color primaryGreen,
+    Color darkGray,
+    Color lightGray,
+    ProfileStats stats,
+  ) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: InkWell(
@@ -354,22 +463,23 @@ class _ProfileViewState extends State<ProfileView> {
                   ],
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: primaryGreen,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  '$_newAchievements NEW',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold,
+              if (stats.newAchievements > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: primaryGreen,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${stats.newAchievements} NEW',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
+              if (stats.newAchievements > 0) const SizedBox(width: 8),
               Icon(
                 Icons.chevron_right,
                 color: lightGray,
@@ -450,29 +560,66 @@ class _ProfileViewState extends State<ProfileView> {
     );
   }
 
-  Widget _buildBottomNavBar(Color primaryGreen, Color lightGray) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, -2),
+  Widget _buildLogoutSection(Color primaryGreen, Color darkGray, Color lightGray) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: InkWell(
+        onTap: _handleLogout,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withOpacity(0.05),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
           ),
-        ],
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _buildNavItem(Icons.home, 'Home', 0, primaryGreen, lightGray, false),
-              _buildNavItem(Icons.book, 'Courses', 1, primaryGreen, lightGray, false),
-              _buildNavItem(Icons.person, 'Profile', 2, primaryGreen, lightGray, true),
-              _buildNavItem(Icons.leaderboard, 'Rank', 3, primaryGreen, lightGray, false),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.red.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(
+                  Icons.logout,
+                  color: Colors.red,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Logout',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: darkGray,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Sign out of your account',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: lightGray,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right,
+                color: lightGray,
+              ),
             ],
           ),
         ),
@@ -480,52 +627,4 @@ class _ProfileViewState extends State<ProfileView> {
     );
   }
 
-  Widget _buildNavItem(
-    IconData icon,
-    String label,
-    int index,
-    Color primaryGreen,
-    Color lightGray,
-    bool isActive,
-  ) {
-    return GestureDetector(
-      onTap: () {
-        if (index == 0) {
-          Navigator.of(context).pushReplacementNamed(AppRoutes.home);
-        } else if (index == 1) {
-          // TODO: Navigate to courses
-        } else if (index == 2) {
-          // Already on profile
-        } else if (index == 3) {
-          // TODO: Navigate to rank
-        }
-      },
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: isActive ? primaryGreen.withOpacity(0.1) : Colors.transparent,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              icon,
-              color: isActive ? primaryGreen : lightGray,
-              size: 24,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: isActive ? FontWeight.w600 : FontWeight.normal,
-              color: isActive ? primaryGreen : lightGray,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

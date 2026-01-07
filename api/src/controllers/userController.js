@@ -1,6 +1,8 @@
 const bcrypt = require('bcryptjs');
 const crudOperations = require('../utils/crudOperations');
 const User = require('../models/userModel');
+const UserResourceStatus = require('../models/userResourceStatusSchema');
+const UserSkillEnrollment = require('../models/userSkillEnrollmentSchema');
 
 // Number of rounds used by bcrypt to hash the password
 const SALT_ROUNDS = 10;
@@ -136,6 +138,78 @@ const deleteUser = async (req, res, next) => {
   }
 };
 
+// Controller: get user profile statistics
+const getUserProfileStats = async (req, res, next) => {
+  try {
+    const userId = req.params.id;
+
+    // Verify user exists
+    const user = await User.findById(userId);
+    if (!user) {
+      const error = new Error('User not found');
+      error.statusCode = 404;
+      throw error;
+    }
+
+    // Count skills mastered (completed resources)
+    const skillsMastered = await UserResourceStatus.countDocuments({
+      userId: userId,
+      status: 'completed'
+    });
+
+    // Count active courses (active enrollments)
+    const activeCourses = await UserSkillEnrollment.countDocuments({
+      userId: userId,
+      status: 'active'
+    });
+
+    // Calculate weeks streak (weeks since first enrollment)
+    const firstEnrollment = await UserSkillEnrollment.findOne({
+      userId: userId
+    }).sort({ startedAt: 1 });
+
+    let weeksStreak = 0;
+    if (firstEnrollment && firstEnrollment.startedAt) {
+      const weeksSinceStart = Math.floor(
+        (Date.now() - new Date(firstEnrollment.startedAt).getTime()) / 
+        (1000 * 60 * 60 * 24 * 7)
+      );
+      weeksStreak = Math.max(0, weeksSinceStart);
+    }
+
+    // Calculate level based on completed resources (1 level per 5 completed resources)
+    const level = Math.floor(skillsMastered / 5) + 1;
+
+    // Count new achievements (completed courses in last 7 days)
+    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const recentCompletedCourses = await UserSkillEnrollment.countDocuments({
+      userId: userId,
+      status: 'completed',
+      completedAt: { $gte: sevenDaysAgo }
+    });
+
+    // Total achievements (completed courses)
+    const totalAchievements = await UserSkillEnrollment.countDocuments({
+      userId: userId,
+      status: 'completed'
+    });
+
+    res.json({
+      data: {
+        userId: userId,
+        level,
+        skillsMastered,
+        activeCourses,
+        weeksStreak,
+        newAchievements: recentCompletedCourses,
+        totalAchievements
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // Export all controller functions for the routes file
 module.exports = {
   registerUser,
@@ -143,6 +217,7 @@ module.exports = {
   fetchUsers,
   fetchUser,
   updateUser,
-  deleteUser
+  deleteUser,
+  getUserProfileStats
 };
 

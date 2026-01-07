@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/services/api_service.dart';
+import '../auth/auth_controller.dart';
+import '../auth/auth_binding.dart';
 import 'datasources/module_remote_data_source.dart';
 import 'datasources/resource_remote_data_source.dart';
+import 'datasources/user_resource_status_remote_data_source.dart';
 import 'models/module.dart';
 import 'models/resource.dart';
 import 'models/skill_path.dart';
@@ -17,12 +21,16 @@ class SkillDetailView extends StatefulWidget {
 class _SkillDetailViewState extends State<SkillDetailView> {
   late ModuleRemoteDataSource _moduleDataSource;
   late ResourceRemoteDataSource _resourceDataSource;
+  late UserResourceStatusRemoteDataSource _userResourceStatusDataSource;
+  late AuthController _authController;
   Future<List<Module>>? _modulesFuture;
   Future<List<Resource>>? _resourcesFuture;
+  Future<List<Map<String, dynamic>>>? _userResourceStatusesFuture;
   String _skillPathId = '';
   String _skillPathName = 'Skill Path';
   SkillPath? _skillPath;
   Set<String> _expandedModules = {}; // Track which modules are expanded
+  int _overallProgress = 0; // Track overall progress percentage
 
   @override
   void initState() {
@@ -31,6 +39,11 @@ class _SkillDetailViewState extends State<SkillDetailView> {
     final apiService = ApiService();
     _moduleDataSource = ModuleRemoteDataSource(apiService);
     _resourceDataSource = ResourceRemoteDataSource(apiService);
+    _userResourceStatusDataSource = UserResourceStatusRemoteDataSource(apiService);
+    _authController = AuthBinding.createController();
+    
+    // Try to get user from auth controller immediately
+    print('Auth controller currentUser: ${_authController.currentUser?.id}');
   }
 
   @override
@@ -75,7 +88,7 @@ class _SkillDetailViewState extends State<SkillDetailView> {
       _resourcesFuture = Future.value(<Resource>[]);
     });
     
-    // After modules are loaded, load resources
+    // After modules are loaded, load resources and user statuses
     try {
       final modules = await modulesFuture;
       print('Loaded ${modules.length} modules');
@@ -83,27 +96,237 @@ class _SkillDetailViewState extends State<SkillDetailView> {
       if (mounted) {
         setState(() {
           _resourcesFuture = _loadResources(modules);
+          _userResourceStatusesFuture = _loadUserResourceStatuses();
         });
+        
+        // Load enrollment progress after resources are loaded
+        _loadEnrollmentProgress();
       }
     } catch (e) {
       print('Error in _loadData: $e');
       if (mounted) {
         setState(() {
           _resourcesFuture = Future.value(<Resource>[]);
+          _userResourceStatusesFuture = Future.value(<Map<String, dynamic>>[]);
         });
+      }
+    }
+  }
+
+  Future<void> _loadEnrollmentProgress() async {
+    // Get user ID
+    String? userId = _authController.currentUser?.id;
+    if (userId == null || userId.isEmpty) {
+      final args = ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
+      userId = args?['userId'] as String?;
+    }
+    
+    if (userId == null || userId.isEmpty || _skillPathId.isEmpty) {
+      return;
+    }
+    
+    try {
+      // Fetch enrollment for this skill path
+      final apiService = ApiService();
+      final response = await apiService.get('/api/user-skill-enrollments?userId=$userId&skillPathId=$_skillPathId');
+      
+      final enrollments = response['data'] as List<dynamic>? ?? [];
+      
+      if (enrollments.isNotEmpty) {
+        final enrollment = enrollments.first as Map<String, dynamic>;
+        final progressPercent = enrollment['progressPercent'] as int? ?? 0;
+        
+        print('📊 Loaded enrollment progress: $progressPercent%');
+        
+        if (mounted) {
+          setState(() {
+            _overallProgress = progressPercent;
+          });
+        }
+      }
+    } catch (e) {
+      print('Error loading enrollment progress: $e');
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _loadUserResourceStatuses() async {
+    // Get user ID from auth controller
+    String? userId = _authController.currentUser?.id;
+    
+    // If no user, try to get from route arguments
+    if (userId == null || userId.isEmpty) {
+      final args = ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
+      userId = args?['userId'] as String?;
+    }
+    
+    if (userId == null || userId.isEmpty) {
+      return [];
+    }
+
+    try {
+      return await _userResourceStatusDataSource.fetchUserResourceStatuses(
+        userId: userId,
+      );
+    } catch (e) {
+      print('Error loading user resource statuses: $e');
+      return [];
+    }
+  }
+
+  Future<void> _markResourceDone(Resource resource) async {
+    // Get user ID from auth controller
+    final userId = _authController.currentUser?.id;
+    
+    // If no user, try to get from route arguments (passed from home)
+    String? finalUserId = userId;
+    if ((finalUserId == null || finalUserId.isEmpty)) {
+      final args = ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
+      finalUserId = args?['userId'] as String?;
+    }
+    
+    if (finalUserId == null || finalUserId.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please login to mark resources as done'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return;
+    }
+
+    try {
+      // Show loading
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Row(
+              children: [
+                SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                SizedBox(width: 12),
+                Text('Marking as done...'),
+              ],
+            ),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+
+      // Mark resource as done
+      final result = await _userResourceStatusDataSource.markResourceDone(
+        finalUserId,
+        resource.id,
+      );
+
+      // Update progress immediately from API response
+      final enrollment = result['enrollment'] as Map<String, dynamic>?;
+      int? newProgressPercent;
+      if (enrollment != null) {
+        newProgressPercent = enrollment['progressPercent'] as int? ?? 0;
+        print('✅ API returned progress: $newProgressPercent%');
+        setState(() {
+          _overallProgress = newProgressPercent!;
+        });
+      }
+
+      // Reload user resource statuses and resources to update UI
+      // Wait for statuses to reload before recalculating
+      final updatedStatuses = await _loadUserResourceStatuses();
+      print('✅ Reloaded ${updatedStatuses.length} resource statuses');
+      
+      // Reload enrollment progress from API to get the latest value
+      await _loadEnrollmentProgress();
+      
+      // Recalculate progress with updated statuses
+      if (_modulesFuture != null && _resourcesFuture != null) {
+        final modules = await _modulesFuture!;
+        final resources = await _resourcesFuture!;
+        
+        // Recalculate progress with fresh data
+        final recalculatedProgress = _calculateOverallProgress(
+          modules,
+          resources,
+          updatedStatuses,
+        );
+        
+        print('✅ Recalculated progress: $recalculatedProgress%');
+        
+        // Use the API response progress (most accurate) or recalculated if API didn't return it
+        // The _overallProgress should already be updated from _loadEnrollmentProgress()
+        final finalProgress = newProgressPercent ?? _overallProgress;
+        
+        // If calculated is higher, use that (in case API hasn't updated yet)
+        if (recalculatedProgress > finalProgress) {
+          _overallProgress = recalculatedProgress;
+        } else {
+          _overallProgress = finalProgress;
+        }
+        
+        print('✅ Final progress to display: $_overallProgress%');
+        
+        setState(() {
+          _userResourceStatusesFuture = Future.value(updatedStatuses);
+          // Reload resources to show updated completion status
+          _resourcesFuture = _loadResources(modules);
+        });
+      } else {
+        // If futures aren't ready, just update statuses
+        setState(() {
+          _userResourceStatusesFuture = Future.value(updatedStatuses);
+        });
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('✅ Resource marked as done!'),
+            backgroundColor: Colors.green,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      print('Error marking resource as done: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
       }
     }
   }
 
   Future<List<Module>> _loadModules() async {
     if (_skillPathId.isEmpty) {
-      print('Cannot load modules: skillPathId is empty');
+      print('❌ Cannot load modules: skillPathId is empty');
       return [];
     }
     try {
-      print('Fetching modules for skillPathId: $_skillPathId');
+      print('🔄 Fetching modules for skillPathId: $_skillPathId');
       final modules = await _moduleDataSource.fetchModulesForSkillPath(_skillPathId);
-      print('Fetched ${modules.length} modules from API');
+      print('✅ Fetched ${modules.length} modules from API');
+      
+      if (modules.isEmpty) {
+        print('⚠️ No modules found for skillPathId: $_skillPathId');
+        print('💡 Troubleshooting steps:');
+        print('   1. Verify the skillPathId is correct: $_skillPathId');
+        print('   2. Check database - modules must have skillPathId field');
+        print('   3. Verify API endpoint: /api/modules?skillPathId=$_skillPathId');
+        print('   4. Check API response in network tab');
+      } else {
+        print('📋 Module IDs: ${modules.map((m) => m.id).toList()}');
+        print('📋 Module titles: ${modules.map((m) => m.title).toList()}');
+        if (modules.first.skillPathId != null) {
+          print('📋 First module skillPathId: ${modules.first.skillPathId}');
+        }
+      }
       
       // Extract skill path from first module if available
       if (modules.isNotEmpty && modules.first.skillPath != null) {
@@ -119,7 +342,7 @@ class _SkillDetailViewState extends State<SkillDetailView> {
       }
       return modules;
     } catch (e, stackTrace) {
-      print('Error loading modules: $e');
+      print('❌ Error loading modules: $e');
       print('Stack trace: $stackTrace');
       return [];
     }
@@ -165,7 +388,11 @@ class _SkillDetailViewState extends State<SkillDetailView> {
 
   Future<void> _refresh() async {
     _loadData();
-    await Future.wait([_modulesFuture!, _resourcesFuture!]);
+    await Future.wait([
+      _modulesFuture!,
+      _resourcesFuture!,
+      _userResourceStatusesFuture ?? Future.value(<Map<String, dynamic>>[]),
+    ]);
   }
 
   void _toggleModule(String moduleId) {
@@ -185,15 +412,47 @@ class _SkillDetailViewState extends State<SkillDetailView> {
     return ((completed / resources.length) * 100).round();
   }
 
-  // Calculate overall progress
-  int _calculateOverallProgress(List<Module> modules, List<Resource> allResources) {
-    if (modules.isEmpty) return 0;
-    int totalProgress = 0;
-    for (final module in modules) {
-      final moduleResources = allResources.where((r) => r.moduleId == module.id).toList();
-      totalProgress += _calculateModuleProgress(moduleResources);
-    }
-    return (totalProgress / modules.length).round();
+  // Calculate overall progress from user resource statuses
+  int _calculateOverallProgress(
+    List<Module> modules,
+    List<Resource> allResources,
+    List<Map<String, dynamic>> userResourceStatuses,
+  ) {
+    if (modules.isEmpty || allResources.isEmpty) return _overallProgress;
+    
+    // Get completed resource IDs from user statuses
+    final completedResourceIds = userResourceStatuses
+        .where((status) => status['status'] == 'completed')
+        .map((status) => status['resourceId']?.toString() ?? '')
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    
+    // Count completed resources
+    final totalResources = allResources.length;
+    final completedResources = allResources
+        .where((r) => completedResourceIds.contains(r.id))
+        .length;
+    
+    if (totalResources == 0) return _overallProgress;
+    return ((completedResources / totalResources) * 100).round();
+  }
+
+  // Check if resource is completed based on user statuses
+  bool _isResourceCompleted(String resourceId, List<Map<String, dynamic>> userResourceStatuses) {
+    return userResourceStatuses.any((status) {
+      // Handle both populated object and string ID
+      final statusResourceId = status['resourceId'];
+      String? actualResourceId;
+      
+      if (statusResourceId is Map) {
+        actualResourceId = statusResourceId['_id']?.toString() ?? 
+                          statusResourceId['id']?.toString();
+      } else {
+        actualResourceId = statusResourceId?.toString();
+      }
+      
+      return actualResourceId == resourceId && status['status'] == 'completed';
+    });
   }
 
   // Calculate total duration
@@ -216,11 +475,11 @@ class _SkillDetailViewState extends State<SkillDetailView> {
 
   // Get module status
   String _getModuleStatus(List<Resource> resources) {
-    if (resources.isEmpty) return 'LOCKED';
+    if (resources.isEmpty) return 'NOT_STARTED'; // Changed from 'LOCKED' to allow clicking
     final completed = resources.where((r) => r.isCompleted).length;
     if (completed == resources.length) return 'COMPLETED';
     if (completed > 0) return 'IN PROGRESS';
-    return 'LOCKED';
+    return 'NOT_STARTED'; // Changed from 'LOCKED' to allow clicking
   }
 
   @override
@@ -263,64 +522,102 @@ class _SkillDetailViewState extends State<SkillDetailView> {
           return FutureBuilder<List<Resource>>(
             future: _resourcesFuture ?? Future.value(<Resource>[]),
             builder: (context, resourcesSnapshot) {
-              final isLoading = modulesSnapshot.connectionState != ConnectionState.done ||
-                  resourcesSnapshot.connectionState != ConnectionState.done;
+              return FutureBuilder<List<Map<String, dynamic>>>(
+                future: _userResourceStatusesFuture ?? Future.value(<Map<String, dynamic>>[]),
+                builder: (context, statusesSnapshot) {
+                  final isLoading = modulesSnapshot.connectionState != ConnectionState.done ||
+                      resourcesSnapshot.connectionState != ConnectionState.done ||
+                      statusesSnapshot.connectionState != ConnectionState.done;
 
-              if (isLoading) {
-                return const Center(child: CircularProgressIndicator());
-              }
+                  if (isLoading) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
 
-              if (modulesSnapshot.hasError || resourcesSnapshot.hasError) {
-                return Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.error_outline, color: Colors.red, size: 48),
-                        const SizedBox(height: 16),
-                        Text(
-                          modulesSnapshot.hasError
-                              ? 'Error loading modules'
-                              : 'Error loading resources',
-                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  if (modulesSnapshot.hasError || resourcesSnapshot.hasError || statusesSnapshot.hasError) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16.0),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.error_outline, color: Colors.red, size: 48),
+                            const SizedBox(height: 16),
+                            Text(
+                              modulesSnapshot.hasError
+                                  ? 'Error loading modules'
+                                  : resourcesSnapshot.hasError
+                                      ? 'Error loading resources'
+                                      : 'Error loading progress',
+                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              modulesSnapshot.hasError
+                                  ? modulesSnapshot.error.toString()
+                                  : resourcesSnapshot.hasError
+                                      ? resourcesSnapshot.error.toString()
+                                      : statusesSnapshot.error.toString(),
+                              style: TextStyle(color: Colors.grey.shade600),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 16),
+                            ElevatedButton(
+                              onPressed: _refresh,
+                              style: ElevatedButton.styleFrom(backgroundColor: primaryGreen),
+                              child: const Text('Retry'),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          modulesSnapshot.hasError
-                              ? modulesSnapshot.error.toString()
-                              : resourcesSnapshot.error.toString(),
-                          style: TextStyle(color: Colors.grey.shade600),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 16),
-                        ElevatedButton(
-                          onPressed: _refresh,
-                          style: ElevatedButton.styleFrom(backgroundColor: primaryGreen),
-                          child: const Text('Retry'),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }
+                      ),
+                    );
+                  }
 
-              final modules = modulesSnapshot.data ?? [];
-              final allResources = resourcesSnapshot.data ?? [];
-              
-              // Debug output
-              print('UI: Displaying ${modules.length} modules and ${allResources.length} resources');
-              if (modules.isNotEmpty) {
-                print('Module IDs: ${modules.map((m) => m.id).toList()}');
-              }
-              if (allResources.isNotEmpty) {
-                print('Resource moduleIds: ${allResources.map((r) => r.moduleId).toList()}');
-              }
-              
-              final overallProgress = _calculateOverallProgress(modules, allResources);
-              final totalDuration = _calculateTotalDuration(allResources);
+                  final modules = modulesSnapshot.data ?? [];
+                  final allResources = resourcesSnapshot.data ?? [];
+                  final userResourceStatuses = statusesSnapshot.data ?? [];
+                  
+                  // Update resources with completion status
+                  final resourcesWithStatus = allResources.map((resource) {
+                    final isCompleted = _isResourceCompleted(resource.id, userResourceStatuses);
+                    return Resource(
+                      id: resource.id,
+                      title: resource.title,
+                      resourceType: resource.resourceType,
+                      url: resource.url,
+                      description: resource.description,
+                      displayOrder: resource.displayOrder,
+                      estimatedMinutes: resource.estimatedMinutes,
+                      status: isCompleted ? 'completed' : 'not_started',
+                      isBookmarked: resource.isBookmarked,
+                      completedAt: resource.completedAt,
+                      lastUpdated: resource.lastUpdated,
+                      moduleId: resource.moduleId,
+                      moduleTitle: resource.moduleTitle,
+                      skillPathId: resource.skillPathId,
+                    );
+                  }).toList();
+                  
+                  // Debug output
+                  print('UI: Displaying ${modules.length} modules and ${allResources.length} resources');
+                  print('UI: User has ${userResourceStatuses.length} resource statuses');
+                  
+                  // Calculate progress from completed resources
+                  int calculatedProgress = _calculateOverallProgress(modules, resourcesWithStatus, userResourceStatuses);
+                  
+                  // Use the stored progress (from API) if it's available and higher than calculated
+                  // Otherwise use calculated progress
+                  int overallProgress = _overallProgress > calculatedProgress ? _overallProgress : calculatedProgress;
+                  
+                  // If calculated is higher, update stored progress
+                  if (calculatedProgress > _overallProgress) {
+                    _overallProgress = calculatedProgress;
+                    overallProgress = calculatedProgress;
+                  }
+                  
+                  print('📊 Displaying progress: $overallProgress% (stored: $_overallProgress%, calculated: $calculatedProgress%)');
+                  final totalDuration = _calculateTotalDuration(resourcesWithStatus);
 
-              return Column(
+                  return Column(
                 children: [
                   Expanded(
                     child: SingleChildScrollView(
@@ -395,7 +692,7 @@ class _SkillDetailViewState extends State<SkillDetailView> {
                           else
                             ...modules.map((module) {
                               // Match resources to this module by moduleId
-                              final moduleResources = allResources
+                              final moduleResources = resourcesWithStatus
                                   .where((r) {
                                     // Match by moduleId - ensure both are not null and match
                                     if (r.moduleId == null || module.id.isEmpty) return false;
@@ -414,6 +711,7 @@ class _SkillDetailViewState extends State<SkillDetailView> {
                                   module,
                                   moduleResources,
                                   isExpanded,
+                                  userResourceStatuses,
                                 ),
                               );
                             }),
@@ -472,6 +770,8 @@ class _SkillDetailViewState extends State<SkillDetailView> {
                     ),
                   ),
                 ],
+              );
+                },
               );
             },
           );
@@ -635,12 +935,13 @@ class _SkillDetailViewState extends State<SkillDetailView> {
     Module module,
     List<Resource> resources,
     bool isExpanded,
+    List<Map<String, dynamic>> userResourceStatuses,
   ) {
     final progress = _calculateModuleProgress(resources);
     final status = _getModuleStatus(resources);
-    final isLocked = status == 'LOCKED';
     final isCompleted = status == 'COMPLETED';
     final isInProgress = status == 'IN PROGRESS';
+    final isNotStarted = status == 'NOT_STARTED';
 
     return Container(
       decoration: BoxDecoration(
@@ -652,7 +953,7 @@ class _SkillDetailViewState extends State<SkillDetailView> {
         children: [
           // Module Header
           InkWell(
-            onTap: isLocked ? null : () => _toggleModule(module.id),
+            onTap: () => _toggleModule(module.id), // Always allow clicking
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Row(
@@ -692,7 +993,7 @@ class _SkillDetailViewState extends State<SkillDetailView> {
                         shape: BoxShape.circle,
                       ),
                       child: Icon(
-                        Icons.lock,
+                        Icons.circle_outlined,
                         color: Colors.grey.shade400,
                         size: 20,
                       ),
@@ -754,20 +1055,23 @@ class _SkillDetailViewState extends State<SkillDetailView> {
                                   ),
                                 ],
                               )
-                            else
+                            else if (isNotStarted)
                               Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Icon(
-                                    Icons.lock,
-                                    size: 12,
-                                    color: Colors.grey.shade400,
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: Colors.grey.shade400,
+                                      shape: BoxShape.circle,
+                                    ),
                                   ),
                                   const SizedBox(width: 4),
                                   Text(
-                                    'LOCKED',
+                                    'NOT STARTED',
                                     style: TextStyle(
-                                      color: Colors.grey.shade400,
+                                      color: Colors.grey.shade600,
                                       fontSize: 10,
                                       fontWeight: FontWeight.bold,
                                     ),
@@ -790,23 +1094,22 @@ class _SkillDetailViewState extends State<SkillDetailView> {
                   ),
                   
                   // Chevron Icon
-                  if (!isLocked)
-                    Icon(
-                      isExpanded ? Icons.expand_less : Icons.expand_more,
-                      color: lightGray,
-                    ),
+                  Icon(
+                    isExpanded ? Icons.expand_less : Icons.expand_more,
+                    color: lightGray,
+                  ),
                 ],
               ),
             ),
           ),
           
           // Expanded Resources
-          if (isExpanded && !isLocked) ...[
+          if (isExpanded) ...[
             ...resources.asMap().entries.map((entry) {
               final index = entry.key;
               final resource = entry.value;
-              // Find the first incomplete and unlocked resource
-              final nextIndex = resources.indexWhere((r) => !r.isCompleted && !r.isLocked);
+              // Find the first incomplete resource
+              final nextIndex = resources.indexWhere((r) => !r.isCompleted);
               final isNext = nextIndex != -1 && index == nextIndex;
               return _buildResourceItem(
                 context,
@@ -832,7 +1135,6 @@ class _SkillDetailViewState extends State<SkillDetailView> {
     bool isNext,
   ) {
     final isCompleted = resource.isCompleted;
-    final isLocked = resource.isLocked;
     
     IconData resourceIcon;
     String resourceTypeLabel;
@@ -871,106 +1173,173 @@ class _SkillDetailViewState extends State<SkillDetailView> {
             ? Border.all(color: primaryGreen, width: 1)
             : null,
       ),
-      child: Row(
-        children: [
-          // Resource Icon
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: isNext
-                  ? primaryGreen.withOpacity(0.2)
-                  : Colors.grey.shade200,
-              borderRadius: BorderRadius.circular(6),
+      child: InkWell(
+        onTap: () => _openResource(resource),
+        child: Row(
+          children: [
+            // Resource Icon
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: isNext
+                    ? primaryGreen.withOpacity(0.2)
+                    : Colors.grey.shade200,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Icon(
+                resourceIcon,
+                color: isNext ? primaryGreen : Colors.grey.shade600,
+                size: 18,
+              ),
             ),
-            child: Icon(
-              resourceIcon,
-              color: isNext ? primaryGreen : Colors.grey.shade600,
-              size: 18,
-            ),
-          ),
-          const SizedBox(width: 12),
-          
-          // Resource Info
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  resource.title,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: darkGray,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  resourceTypeLabel,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: lightGray,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          
-          // Status and Time
-          if (isCompleted)
-            const Icon(
-              Icons.check_circle_outline,
-              color: Colors.grey,
-              size: 20,
-            )
-          else if (isLocked)
-            const Icon(
-              Icons.lock_outline,
-              color: Colors.grey,
-              size: 20,
-            )
-          else if (isNext)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (resource.estimatedMinutes != null)
+            const SizedBox(width: 12),
+            
+            // Resource Info
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    '${resource.estimatedMinutes}m',
+                    resource.title,
                     style: TextStyle(
-                      color: primaryGreen,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: darkGray,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    resourceTypeLabel,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: lightGray,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            
+            // Status, Time, and Done Button
+            if (isCompleted)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.check_circle,
+                    color: Colors.green,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Done',
+                    style: TextStyle(
+                      color: Colors.green,
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: primaryGreen,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: const Text(
-                    'NEXT',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
+                ],
+              )
+            else
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (resource.estimatedMinutes != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Text(
+                        '${resource.estimatedMinutes}m',
+                        style: TextStyle(
+                          color: isNext ? primaryGreen : lightGray,
+                          fontSize: 12,
+                          fontWeight: isNext ? FontWeight.w600 : FontWeight.normal,
+                        ),
+                      ),
+                    ),
+                  // Only show NEXT button for videos, not documentation
+                  if (isNext && resource.resourceType != 'documentation')
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: primaryGreen,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: const Text(
+                          'NEXT',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 8),
+                  // Done Button
+                  ElevatedButton(
+                    onPressed: () => _markResourceDone(resource),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: primaryGreen,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      elevation: 0,
+                    ),
+                    child: const Text(
+                      'Done',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            )
-          else if (resource.estimatedMinutes != null)
-            Text(
-              '${resource.estimatedMinutes}m',
-              style: TextStyle(
-                color: lightGray,
-                fontSize: 12,
+                ],
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
+  }
+
+  // Open resource URL
+  Future<void> _openResource(Resource resource) async {
+    if (resource.url.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No URL available for this resource')),
+        );
+      }
+      return;
+    }
+
+    final uri = Uri.parse(resource.url);
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(
+          uri,
+          mode: LaunchMode.externalApplication, // Opens in browser/app
+        );
+      } else {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not open: ${resource.url}')),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error opening URL: $e')),
+        );
+      }
+    }
   }
 }
 
